@@ -1496,18 +1496,4 @@ for rule in rules:
 - What is the credit assignment problem?
 - Give one example of exploration and one of exploitation in a board game.
 
-## The shape of the whole course
 
-- The whole course is one argument held together by constraints.
-- Complex tasks could not be programmed by rule, so learning from data replaced the hand written rule.
-- Data arrives dirty and on mixed scales, so it was cleaned and scaled.
-- Too many or too few features hurt, so they were selected, engineered, and reduced.
-- The first great branch followed from the target: a number meant regression, a category meant classification, and logistic regression was the hinge between them.
-  - Within regression, the work moved from one feature to many to curves, each step forced by the previous model's limits.
-  - Within classification, it moved from a global boundary to a local one, then to the widest margin, then to probabilities, then to questions, then to ensembles that cure a single tree's instability.
-- The second great branch followed from the single largest constraint of all, the absence of labels.
-  - It forced the move into clustering and association.
-  - It finally reached reinforcement learning, where there is no dataset at all until the agent acts.
-- Every section earned its place by naming a problem the previous tools could not solve.
-- Kept visible, the constraints turn a list of algorithms into a single line of reasoning that keeps answering the question, what do we do when the last idea is not enough.
-- Every figure in this document is drawn from the files in `Datasets`, and every model has a notebook beside it in the `notebooks` folder.
