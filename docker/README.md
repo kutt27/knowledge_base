@@ -3,6 +3,7 @@
 - Run it as a docker container
 - Inspect the container
 - Run some telemetry
+- Publish it to Docker Hub with proper tags and production versioning
 
 ## Things you should know
 
@@ -199,6 +200,19 @@ There is a lot worth noticing here. The `app` service builds from the Dockerfile
 docker compose exec app pytest test/test.py
 ```
 
+## Machine learning example (MLOps)
+
+The same packaging ideas apply to machine learning, with one extra twist: the model itself is a build artifact. The [`mlops`](./mlops) folder contains a small container that trains an Iris classifier **during the image build**, bakes the artifact in, and serves predictions over HTTP with FastAPI. It is a teaching-sized example of reproducible ML environments — pinned versions, a fixed `random_state`, and a model versioned together with the code that produced it.
+
+```bash
+cd mlops
+docker build -t kutt/iris-mlops:1.0.0 .
+docker run -d --name iris -p 8000:8000 kutt/iris-mlops:1.0.0
+curl http://127.0.0.1:8000/health
+```
+
+See [`mlops/README.md`](./mlops/README.md) for the full walkthrough and exercises.
+
 ## Keeping builds lean
 
 A build sends a context to the daemon, and by default that means everything in your folder. Add a `.dockerignore` so the waste never leaves your machine:
@@ -212,5 +226,145 @@ __pycache__
 ```
 
 This keeps dependency folders, secrets, and build output out of the image. The result is a faster, smaller, safer build, and it also stops leaking a local `.env` into an image you might share.
+
+## Publishing to Docker Hub
+
+An image that only lives on your laptop is not deployed, it is just built. Getting it to a **registry** is what turns it into something a server, a teammate, or a CI runner can pull by name. We will use the same FastAPI app from the practice section so the commands match a real project.
+
+### The image name is the address
+
+Before pushing anything, understand that an image name is not a filename, it is a full address:
+
+```
+registry/namespace/repository:tag
+```
+
+For Docker Hub the registry part is implicit, so what you actually type is `username/repository:tag`:
+
+```bash
+# build and name it at the same time
+docker build -t kutt/fastapi-demo:1.0.0 .
+
+# what you now have locally
+docker images kutt/fastapi-demo
+```
+
+`kutt` is the Docker Hub namespace, `fastapi-demo` is the repository, and `1.0.0` is the tag. If you leave the tag off, Docker silently applies `latest`, which is a convenience, not a version.
+
+### Logging in
+
+`docker push` has no idea who you are until you authenticate once. The CLI stores a token in `~/.docker/config.json`, so you rarely repeat this:
+
+```bash
+docker login
+# or non-interactive in CI, reading the token from an env var
+echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+```
+
+Use a **personal access token** from Docker Hub, never your account password, and always pipe it with `--password-stdin` so the secret does not end up in your shell history or a CI log.
+
+### Tagging: one build, many names
+
+Here is the mental model that makes tagging click: a tag is just a movable label pointing at an image **digest**. You can stick as many labels on the same digest as you want, and pushing them uploads nothing twice:
+
+```bash
+# tag the build we already made with several meaningful labels
+docker tag kutt/fastapi-demo:1.0.0 kutt/fastapi-demo:1.0
+docker tag kutt/fastapi-demo:1.0.0 kutt/fastapi-demo:1.0.0
+docker tag kutt/fastapi-demo:1.0.0 kutt/fastapi-demo:latest
+docker tag kutt/fastapi-demo:1.0.0 kutt/fastapi-demo:$(git rev-parse --short HEAD)
+
+# push every label at once
+docker push --all-tags kutt/fastapi-demo
+```
+
+That publish leaves you with a production version, a minor version that will follow patches, a latest pointer, and an immutable git-sha tag that says exactly which commit produced the image.
+
+A practical tagging scheme for production:
+
+| Tag | Purpose | Safe to overwrite? |
+| --- | --- | --- |
+| `1.0.0` | immutable release | never |
+| `1.0` | moves with patch releases | yes |
+| `1` | moves with minor releases | yes |
+| `latest` | newest, for humans trying it out | yes |
+| `sha-a1b2c3d` | exact commit, for deploys and rollbacks | never |
+
+The rule that saves you in an incident: **deploy by immutable tag or digest, never by `latest`.** `latest` is a moving target, so two servers pulling it at different times can run different code while both claiming to be "the latest".
+
+### Pushing
+
+```bash
+docker push kutt/fastapi-demo:1.0.0
+docker push kutt/fastapi-demo:1.0
+docker push kutt/fastapi-demo:latest
+docker push kutt/fastapi-demo:sha-a1b2c3d
+```
+
+Each push prints the layers it uploads and the ones the registry already had. Only the layers that changed go over the wire, which is the same layer caching from earlier, now working across the network.
+
+### Verify what actually landed
+
+Never assume the push did what you meant. Check the registry, not your local copy:
+
+```bash
+# what tags exist remotely
+docker manifest inspect kutt/fastapi-demo:1.0.0 | grep -i tag
+
+# the digest this tag points to right now
+docker inspect --format='{{index .RepoDigests 0}}' kutt/fastapi-demo:1.0.0
+```
+
+That digest, `kutt/fastapi-demo@sha256:...`, is the only truly immutable reference. Pin it in your deployment manifests when you need a guarantee that the same bytes run everywhere.
+
+### Pulling it down like production would
+
+On any other machine, the whole build never has to happen:
+
+```bash
+docker pull kutt/fastapi-demo:1.0.0
+docker run -d --name fastapi-demo -p 8002:8000 kutt/fastapi-demo:1.0.0
+```
+
+Notice the image no longer needs the Compose file or the source folder, it carries all of it. And if the repository is private, the machine runs `docker login` first, exactly as you did on your laptop.
+
+### Building for the servers you actually deploy to
+
+A laptop with Apple Silicon or a modern AMD chip builds `linux/amd64`, but production hosts are often `amd64` too, and sometimes `arm64`. If your image only exists for one architecture, the other host fails at pull time with "no matching manifest". Build both from one command:
+
+```bash
+docker buildx create --use
+docker buildx build \
+  --platform linux/amd64,linux/arm64 \
+  -t kutt/fastapi-demo:1.0.0 \
+  -t kutt/fastapi-demo:latest \
+  --push .
+```
+
+`buildx` produces a **multi-arch manifest**, a single tag that resolves to the correct image per CPU architecture. That is the difference between "works on my machine" and "works on the machine we deploy to", which is the entire promise Docker made at the start of these notes.
+
+### The release loop, end to end
+
+Put the whole thing together and a release is five steps:
+
+```bash
+# 1. build once, tagged with the version
+docker build -t kutt/fastapi-demo:1.0.0 .
+
+# 2. smoke-test that exact image before it leaves your machine
+docker run --rm -p 8002:8000 kutt/fastapi-demo:1.0.0
+
+# 3. add the aliases and the traceable sha
+docker tag kutt/fastapi-demo:1.0.0 kutt/fastapi-demo:1.0
+docker tag kutt/fastapi-demo:1.0.0 kutt/fastapi-demo:latest
+docker tag kutt/fastapi-demo:1.0.0 kutt/fastapi-demo:sha-$(git rev-parse --short HEAD)
+
+# 4. publish
+docker push --all-tags kutt/fastapi-demo
+
+# 5. roll forward or back by changing one tag, nothing else
+```
+
+The important habit is step 2. A tag you pushed is a tag the world can pull, so test the image you just built, not a rebuild of it. And when something breaks in production, rolling back means deploying the previous immutable tag or digest, not retracing your steps and hoping the rebuild matches. 
 
 
