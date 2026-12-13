@@ -27,6 +27,12 @@ def isZero: Nat -> Bool
   | 0 => true
   | _ + 1 => false
 
+-- The given implementation works the same as before
+def isZero1(n: Nat): Bool := 
+  match n with
+  | 0 => true
+  | _ + 1 => false
+
 #check square 6
 #eval square 5
 #check multiply
