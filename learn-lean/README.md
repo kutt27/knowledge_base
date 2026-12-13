@@ -19,8 +19,13 @@ For example:
 def add(a: Nat) (b: Nat) (c: Nat): Nat := 
     a + b + c
 ```
+```
+```
 
 Checking `#check add` gives Nat -> Nat -> Nat. Meaning the first argument a is taken and then the result is wrapped for b, and then c.
 
-```
-```
+**Int and Nat**
+
+The important distinction:
+- Nat represents non-negative integers.
+- Int represents positive, negative, and zero integers.
